@@ -1,4 +1,4 @@
-Study HMDP~
+Study HMDP
 
 ### 短信登陆
 
