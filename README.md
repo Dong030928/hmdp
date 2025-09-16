@@ -1,8 +1,10 @@
 Study HMDP
 
+（详细的讲解以及案例去黑马的笔记查看，此笔记只写一些学习过程中偏理论的知识）
+
 ### 短信登陆
 
-![image-20250913104218165](C:\Code\Java\hmdp\note-picture\基于Session登录流程图.png)
+![image-20250913104218165](.\note-picture\基于Session登录流程图.png)
 
 **ThreadLocal**：前端向后端发起的每一次请求，即为创建了一个线程，当前端访问核心业务的时候，需要校验用户的登陆状态，如果校验通过，则可以直接在每个线程的内部创建一个`Map`将用户的信息保存起来，则后续的所有业务都可以从里面取出。各个线程有独立的空间，互不干扰。
 
@@ -14,7 +16,7 @@ String code = RandomUtil.randomNumbers(6);
 
 
 
-<img src="C:\Code\Java\hmdp\note-picture\Session存储及访问流程.png" alt="image-20250913201709077" style="zoom: 33%;" />
+<img src=".\note-picture\Session存储及访问流程.png" alt="image-20250913201709077" style="zoom: 33%;" />
 
 核心流程（三步闭环）
 
@@ -29,3 +31,32 @@ String code = RandomUtil.randomNumbers(6);
    - 后续请求**自动携带** Cookie 中的 SessionID
    - 后端通过 SessionID **定位服务器存储**的 Session 数据
    - 业务代码通过 `session.getAttribute()`读取/修改数据
+
+
+
+​	在 Java Web 开发中，拦截器（Interceptor）是 Spring MVC 框架提供的关键组件，用于在请求处理的不同阶段执行自定义逻辑。拦截器的三个核心方法 `preHandle`（在控制器方法执行之前被调用）、`postHandle`（在控制器方法执行之后，视图渲染之前被调用）和 `afterCompletion`（在整个请求完成之后或视图渲染完成后被调用）构成了请求处理的生命周期，它们分别在控制器方法执行的不同阶段被调用。
+
+​	拦截器继承 `HandlerInterceptor` 方法，写完拦截方法后，还要在 `MvcConfig` 中进行注册，
+
+`MvcConfig` 继承 `WebMvcConfigurer`。
+
+
+
+​	在写完拦截代码后运行，出现了个问题：
+
+```java
+java.lang.ClassCastException: class com.hmdp.entity.User cannot be cast to class com.hmdp.dto.UserDTO 
+```
+
+​	解决：在 `/user/login` 接口在存`Session`的时候，将 User 转为 UserDTO，实现如下：
+
+```java
+		UserDTO userDTO = new UserDTO();
+        BeanUtils.copyProperties(user, userDTO);
+
+        // 保存用户到 Session
+        session.setAttribute("user", userDTO);
+```
+
+
+
