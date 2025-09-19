@@ -38,7 +38,7 @@ String code = RandomUtil.randomNumbers(6);
 
 ​	拦截器继承 `HandlerInterceptor` 方法，写完拦截方法后，还要在 `MvcConfig` 中进行注册，
 
-`MvcConfig` 继承 `WebMvcConfigurer`。
+`MvcConfig` 继承 `WebMvcConfigurer`。注意`MvcConfig`需要添加注解 `@Configuration`。
 
 
 
@@ -60,3 +60,4 @@ java.lang.ClassCastException: class com.hmdp.entity.User cannot be cast to class
 
 
 
+真实的项目肯定不止一台服务器，每个 tomcat 中都有一份属于自己的 session，假设用户第一次访问第一台 tomcat，并且把自己的信息存放到第一台服务器的 session 中，但是第二次这个用户访问到了第二台 tomcat，那么在第二台服务器上，肯定没有第一台服务器存放的 session，所以此时整个登录拦截功能就会出现问题。因此我们把 session 换成 redis，redis 数据本身就是共享的，就可以避免 session 共享的问题了。
