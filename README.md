@@ -8,6 +8,8 @@ Study HMDP
 
 **ThreadLocal**：前端向后端发起的每一次请求，即为创建了一个线程，当前端访问核心业务的时候，需要校验用户的登陆状态，如果校验通过，则可以直接在每个线程的内部创建一个`Map`将用户的信息保存起来，则后续的所有业务都可以从里面取出。各个线程有独立的空间，互不干扰。
 
+
+
 生成随机数用 `hutool` 包下的方法: 
 
 ```java
@@ -60,4 +62,41 @@ java.lang.ClassCastException: class com.hmdp.entity.User cannot be cast to class
 
 
 
-真实的项目肯定不止一台服务器，每个 tomcat 中都有一份属于自己的 session，假设用户第一次访问第一台 tomcat，并且把自己的信息存放到第一台服务器的 session 中，但是第二次这个用户访问到了第二台 tomcat，那么在第二台服务器上，肯定没有第一台服务器存放的 session，所以此时整个登录拦截功能就会出现问题。因此我们把 session 换成 redis，redis 数据本身就是共享的，就可以避免 session 共享的问题了。
+​	真实的项目肯定不止一台服务器，每个 tomcat 中都有一份属于自己的 session，假设用户第一次访问第一台 tomcat，并且把自己的信息存放到第一台服务器的 session 中，但是第二次这个用户访问到了第二台 tomcat，那么在第二台服务器上，肯定没有第一台服务器存放的 session，所以此时整个登录拦截功能就会出现问题。因此我们把 session 换成 redis，redis 数据本身就是共享的，就可以避免 session 共享的问题了。
+
+
+
+​	在登录时，需要**将用户信息转为 `Map` 形式，以 `Hash` 类型存入到 `Redis`中，并返回 token 给前端**。用户信息转换为Map格式，通过Hutool包`BeanUtil.beanToMap()`方法:
+
+```java
+	// 将User对象转为HashMap存储
+    UserDTO userDTO = BeanUtil.copyProperties(user, UserDTO.class);
+    Map<String, Object> userMap = BeanUtil.beanToMap(userDTO);
+
+    // 存储
+	String token = UUID.randomUUID().toString(true);
+    String tokenKey = LOGIN_USER_KEY + token;
+    stringRedisTemplate.opsForHash().putAll(tokenKey, userMap);
+
+    // 设置token有效期
+    stringRedisTemplate.expire(tokenKey, LOGIN_USER_TTL, TimeUnit.MINUTES);
+
+    // 返回token
+    return Result.ok(token);
+```
+
+
+
+​	由 Spring 创建或者管理的对象可以帮忙使用依赖注入（比如类上边有`@Configuration @Component`等等的注解），而自己定义创建的对象需要自己手动进行构造函数注入。
+
+
+
+​	`StringRedisTemplate `要求所有的 Key 和 Value 必须为 String 类型，所以在存 Map 时，如果字段存在非 String 类型，转换方法如下：
+
+```java
+Map<String, Object> userMap = BeanUtil.beanToMap(userDTO, new HashMap<>(),
+                CopyOptions.create()
+                        .setIgnoreNullValue(true)
+                        .setFieldValueEditor((filedName, filedValue) -> filedValue.toString()));
+```
+

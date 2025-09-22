@@ -1,5 +1,7 @@
 package com.hmdp.service.impl;
 
+import cn.hutool.core.bean.BeanUtil;
+import cn.hutool.core.bean.copier.CopyOptions;
 import cn.hutool.core.util.RandomUtil;
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
@@ -12,10 +14,18 @@ import com.hmdp.service.IUserService;
 import com.hmdp.utils.RegexUtils;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.BeanUtils;
+import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
 
+import javax.annotation.Resource;
 import javax.servlet.http.HttpSession;
 import java.time.LocalDateTime;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.TimeUnit;
+
+import static com.hmdp.utils.RedisConstants.*;
 
 /**
  * <p>
@@ -29,6 +39,9 @@ import java.time.LocalDateTime;
 @Service
 public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements IUserService {
 
+    @Resource
+    private StringRedisTemplate stringRedisTemplate;
+
     private UserMapper userMapper;
 
     @Override
@@ -41,8 +54,9 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements IU
         // 手机号合法则生成验证码
         String code = RandomUtil.randomNumbers(6);
 
-        // 验证码存储在Session中，以便后续鉴定是否有效
-        session.setAttribute("code", code);
+        // 验证码存储在 redis，以便后续鉴定是否有效
+//        session.setAttribute("code", code);
+        stringRedisTemplate.opsForValue().set(LOGIN_CODE_KEY + phone, code, LOGIN_CODE_TTL, TimeUnit.MINUTES);
 
         // 发送验证码
         log.debug("发送验证码成功，验证码：{}", code);
@@ -61,7 +75,8 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements IU
         }
 
         // 检查验证码是否有效
-        String cachedCode = session.getAttribute("code").toString();
+//        String cachedCode = session.getAttribute("code").toString();
+        String cachedCode = stringRedisTemplate.opsForValue().get(LOGIN_CODE_KEY + phone);
         if (RegexUtils.isCodeInvalid(code) || !cachedCode.equals(code)) {
             return Result.fail("验证码格式错误或验证码无效！");
         }
@@ -77,10 +92,19 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements IU
         UserDTO userDTO = new UserDTO();
         BeanUtils.copyProperties(user, userDTO);
 
-        // 保存用户到 Session
-        session.setAttribute("user", userDTO);
+        // 保存用户到 redis，注意用户要转换成 Map 形式以 Hash 类型存入到 Redis 中
+//        session.setAttribute("user", userDTO);
+        Map<String, Object> userMap = BeanUtil.beanToMap(userDTO, new HashMap<>(),
+                CopyOptions.create()
+                        .setIgnoreNullValue(true)
+                        .setFieldValueEditor((filedName, filedValue) -> filedValue.toString()));
 
-        return Result.ok();
+        String token = UUID.randomUUID().toString();
+        String tokenKey = LOGIN_USER_KEY + token;
+        stringRedisTemplate.opsForHash().putAll(tokenKey, userMap);
+        stringRedisTemplate.expire(tokenKey, LOGIN_USER_TTL, TimeUnit.MINUTES);
+
+        return Result.ok(token);
     }
 
     private User createUserWithPhone(String phone) {
