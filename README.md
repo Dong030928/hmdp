@@ -94,9 +94,21 @@ java.lang.ClassCastException: class com.hmdp.entity.User cannot be cast to class
 ​	`StringRedisTemplate `要求所有的 Key 和 Value 必须为 String 类型，所以在存 Map 时，如果字段存在非 String 类型，转换方法如下：
 
 ```java
-Map<String, Object> userMap = BeanUtil.beanToMap(userDTO, new HashMap<>(),
+Map<String, Object> shopMap = BeanUtil.beanToMap(shop, new HashMap<>(),
                 CopyOptions.create()
                         .setIgnoreNullValue(true)
-                        .setFieldValueEditor((filedName, filedValue) -> filedValue.toString()));
+                        .setFieldValueEditor((fieldName, fieldValue) -> {
+                            if (fieldValue == null) return "";
+                            return fieldValue.toString();
+                        }));
+```
+
+
+
+​	从 Redis 中拿到 Map 并解析出来的方法：
+
+```java
+UserDTO userDTO = BeanUtil.fillBeanWithMap(user, new UserDTO(), false);
+Shop shop = BeanUtil.fillBeanWithMap(cachedShop, new Shop(), false);
 ```
 
