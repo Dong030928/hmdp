@@ -131,3 +131,10 @@ String cacheShopType = stringRedisTemplate.opsForValue().get(tokenKey);
 List<ShopType> typeList = JSONUtil.toList(cacheShopType, ShopType.class);
 ```
 
+
+
+### 数据库和缓存一致
+
+​	先操作数据库，再删除缓存。
+
+​	注意要用 `@Transactional` 添加事务回滚，保证二者操作的原子性。
