@@ -41,6 +41,13 @@ public class ShopServiceImpl extends ServiceImpl<ShopMapper, Shop> implements IS
         // 从 Redis 中查找商品
         Map<Object, Object> cachedShop = stringRedisTemplate.opsForHash().entries(tokenKey);
 
+        // 如果 Redis 命中了 空对象 标记，直接返回
+        if (cachedShop.containsKey("isNull")) {
+            log.info("Redis Hit NULL Object");
+
+            return Result.fail("商铺不存在！");
+        }
+
         // 若 Redis 中存在，直接返回
         if (!cachedShop.isEmpty()) {
             Shop shop = BeanUtil.fillBeanWithMap(cachedShop, new Shop(), false);
@@ -54,6 +61,14 @@ public class ShopServiceImpl extends ServiceImpl<ShopMapper, Shop> implements IS
 
         // 若 MySQL 中也不存在，则返回错误
         if (shop == null) {
+            Map<Object, Object> emptyMap = new HashMap<>();
+            emptyMap.put("isNull", "true");
+
+            stringRedisTemplate.opsForHash().putAll(tokenKey, emptyMap);
+            stringRedisTemplate.expire(tokenKey, RedisConstants.CACHE_NULL_TTL, TimeUnit.MINUTES);
+
+            log.info("MySQL Miss!");
+
             return Result.fail("Sorry, this shop is not exist!");
         }
 
