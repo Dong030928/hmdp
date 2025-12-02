@@ -98,6 +98,8 @@ public class ShopServiceImpl extends ServiceImpl<ShopMapper, Shop> implements IS
 
             shop = shopMapper.selectById(id);
 
+            Thread.sleep(200);  // 由于访问本地数据库会很快，故休眠一段时间来模拟真实企业中重建缓存访问数据库所要的时间
+
             // 若 MySQL 中也不存在，则在Redis中缓存一个空对象，返回 null
             if (shop == null) {
                 Map<Object, Object> emptyMap = new HashMap<>();
@@ -121,8 +123,6 @@ public class ShopServiceImpl extends ServiceImpl<ShopMapper, Shop> implements IS
                             }));
 
             log.info("MySQL Hit!");
-
-            Thread.sleep(200);
 
             stringRedisTemplate.opsForHash().putAll(tokenKey, shopMap);
             stringRedisTemplate.expire(tokenKey, RedisConstants.CACHE_SHOP_TTL, TimeUnit.MINUTES);
