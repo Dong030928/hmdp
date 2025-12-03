@@ -143,8 +143,6 @@ List<ShopType> typeList = JSONUtil.toList(cacheShopType, ShopType.class);
 
 ### 缓存穿透问题
 
-
-
 与黑马讲的JSON方式不同，此处我是按Hash类型来进行缓存的，并通过在MySQL未命中时，在缓存中添加对应包含`<"isNULL", "true">`的键值对，客户端再次访问时，会通过`map.containsKey("isNULL")`的方法来判断数据库中是否含有该商铺。
 
 ```java
@@ -203,5 +201,101 @@ List<ShopType> typeList = JSONUtil.toList(cacheShopType, ShopType.class);
         // 返回结果
         return Result.ok(shop);
     }
+```
+
+缓存空对象时记得给添加较短的一个过期时间，以至于数据库中更新后，能及时在Redis中缓存过来。
+
+
+
+### 缓存击穿问题
+
+通过**互斥锁**以及**添加逻辑过期字段**两种方法来解决缓存击穿问题
+
+逻辑过期和互斥锁两种方法，天然地防住了缓存穿透问题，原因：
+
+互斥锁方法：当大量请求同时击穿一个不存在的id时，**只会有一个线程去查数据库**，其他线程阻塞等待。如果去查数据库的线程查到的是null，则写入缓存空对象（即便没写，下一次请求仍旧是只有一个线程打到数据库，其他线程还是被锁挡住，但是还是最好写缓存空对象，因为不这样做的话每次都会有大量请求等待那一个线程去访问数据库，会影响用户性能）。穿透问题已经被锁“限流”住了。
+
+逻辑过期：缓存永远不过期，只在数据逻辑过期时**异步更新**。逻辑过期方案本身就是为热点 key 设计的，所以会在系统启动或版本发布时通过预热任务把这些 key **提前加载到 Redis** 中，并设置较长的逻辑过期时间（比如 30~60 分钟）。 因此正常运行期间，这些 key 是**永远不会物理过期**的，缓存未命中只可能发生在启动阶段或异常情况下，此时直接返回 null 或走降级数据库查询即可。
+
+#### 添加逻辑字段(此方法调试了好久)
+
+注意点：
+
+	1. 释放锁的时机，是在线程池调用的函数里。
+	1. 二次检查的时候不要用递归，就正常再查一次Redis即可
+
+（递归的话，抢到锁的线程再次调用本方法 → 又会走到“过期”判断 → 又尝试获取锁 → 但锁已经被自己持有 → trylock 返回 false → 直接返回旧的 shop（跳过了二次检查的意义）。）
+
+
+
+“expireTime ”是具体类型（LocalDateTime），Hutool 能自动正确转换。
+
+"data" 字段在 RedisData 类中声明的是 Object 类型，**Hutool 不知道你具体想转成什么业务对象**，所以它默认把这个字段解析成最通用的 JSON 对象：
+
+- 如果使用 FastJSON → 变成 JSONObject
+- 如果使用 Jackson → 变成 LinkedHashMap
+- 如果使用 Gson → 也类似
+
+在黑马项目中使用的就是 FastJSON，所以这里 redisData.getData() 返回的就是一个 JSONObject。
+
+```java
+public Shop queryWithLogicalExpire(Long id) {
+        String tokenKey = RedisConstants.CACHE_SHOP_KEY + id;
+
+        // 1. 热点Key已经通过JSON形式提前预热到Redis中了，从 Redis 中查找商品
+        String json = stringRedisTemplate.opsForValue().get(tokenKey);
+
+        // 2. 判断缓存是否命中
+        if (StrUtil.isBlank(json)) {
+            // 未命中则返回空
+            return null;
+        }
+
+        // 3. 命中则去判断缓存的逻辑过期字段是否有效
+        RedisData redisData = JSONUtil.toBean(json, RedisData.class);
+        JSONObject jsonObject = (JSONObject) redisData.getData();
+        Shop shop = JSONUtil.toBean(jsonObject, Shop.class);
+        LocalDateTime expireTime = redisData.getExpireTime();
+
+        // 4. 未过期则返回商铺信息
+        if (expireTime.isAfter(LocalDateTime.now())) {
+            return shop;
+        }
+
+        // 5. 过期，进行缓存重建
+        // 5.1 尝试获取锁
+        String lockKey = RedisConstants.LOCK_SHOP_KEY + id;
+        boolean isLock = trylock(lockKey);
+
+        // 5.2. 如果获取锁失败，则返回旧的商铺信息
+        if (!isLock) return shop;
+
+        // 5.3 获取锁成功，则重建缓存
+        // 5.4. 二次检查缓存是否更新
+        String jsonAfterLock = stringRedisTemplate.opsForValue().get(tokenKey);
+        if (StrUtil.isNotBlank(jsonAfterLock)) {
+            RedisData newRedisData = JSONUtil.toBean(jsonAfterLock, RedisData.class);
+            JSONObject newData = (JSONObject) newRedisData.getData();
+
+            Shop newShop = JSONUtil.toBean(newData, Shop.class);
+            if (newRedisData.getExpireTime().isAfter(LocalDateTime.now())) {
+                return newShop;
+            }
+        }
+
+        // 5.5. 通过线程池，创建独立线程更新缓存
+        CACHE_BUILD_EXECUTOR.submit(() -> {
+            try {
+                this.saveShop2Redis(id, 10L);
+            } catch (Exception e) {
+                throw new RuntimeException(e);
+            } finally {
+                unlock(lockKey);
+            }
+        });
+
+        // 5.5. 返回结果
+        return shop;
+}
 ```
 
