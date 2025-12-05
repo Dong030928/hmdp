@@ -14,7 +14,7 @@ import com.baomidou.mybatisplus.extension.service.IService;
  */
 public interface IShopService extends IService<Shop> {
 
-    public Result getById(Long id);
+    public Result queryById(Long id);
 
     Result updateShop(Shop shop);
 }

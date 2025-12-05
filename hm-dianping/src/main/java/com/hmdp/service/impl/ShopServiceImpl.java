@@ -11,6 +11,7 @@ import com.hmdp.entity.Shop;
 import com.hmdp.mapper.ShopMapper;
 import com.hmdp.service.IShopService;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
+import com.hmdp.utils.CacheClient;
 import com.hmdp.utils.RedisConstants;
 import com.hmdp.utils.RedisData;
 import lombok.extern.slf4j.Slf4j;
@@ -43,19 +44,30 @@ public class ShopServiceImpl extends ServiceImpl<ShopMapper, Shop> implements IS
     @Autowired
     private ShopMapper shopMapper;
 
+    @Resource
+    private CacheClient cacheClient;
+
     // 线程池
     private static final ExecutorService CACHE_BUILD_EXECUTOR = Executors.newFixedThreadPool(10);
 
     @Override
-    public Result getById(Long id) {
+    public Result queryById(Long id) {
         // 缓存空对象方法解决缓存穿透
         // Shop shop = queryWithPassThrough(id);
+//        Shop shop = cacheClient.queryWithPassThrough(
+//                RedisConstants.CACHE_SHOP_KEY, id, Shop.class,
+//                this::getById, RedisConstants.CACHE_SHOP_TTL, TimeUnit.MINUTES
+//        );
 
         // 互斥锁方法解决缓存击穿
         // Shop shop = queryWithMutex(id);
 
         // 添加逻辑过期字段解决缓存击穿
-        Shop shop = queryWithLogicalExpire(id);
+        // Shop shop = queryWithLogicalExpire(id);
+        Shop shop = cacheClient.queryWithLogicalExpire(
+                RedisConstants.CACHE_SHOP_KEY, id, Shop.class,
+                this::getById, 10L, TimeUnit.SECONDS
+        );
         if (shop == null) {
             return Result.fail("Shop is not exist!");
         }
@@ -150,61 +162,61 @@ public class ShopServiceImpl extends ServiceImpl<ShopMapper, Shop> implements IS
         return shop;
     }
 
-    public Shop queryWithPassThrough(Long id) {
-        String tokenKey = RedisConstants.CACHE_SHOP_KEY + id;
-
-        // 从 Redis 中查找商品
-        Map<Object, Object> cachedShop = stringRedisTemplate.opsForHash().entries(tokenKey);
-
-        // 如果 Redis 命中了 空对象 标记，直接返回
-        if (cachedShop.containsKey("isNull")) {
-            log.info("Redis Hit NULL Object");
-
-            return null;
-        }
-
-        // 若 Redis 中存在，直接返回
-        if (!cachedShop.isEmpty()) {
-            Shop shop = BeanUtil.fillBeanWithMap(cachedShop, new Shop(), false);
-            log.info("Redis Hit!");
-            return shop;
-        }
-
-        // 若 Redis 中不存在，则去 MySQL 中查询
-        log.info("Redis Miss!");
-
-        Shop shop = shopMapper.selectById(id);
-
-        // 若 MySQL 中也不存在，则返回错误
-        if (shop == null) {
-            Map<Object, Object> emptyMap = new HashMap<>();
-            emptyMap.put("isNull", "true");
-
-            stringRedisTemplate.opsForHash().putAll(tokenKey, emptyMap);
-            stringRedisTemplate.expire(tokenKey, RedisConstants.CACHE_NULL_TTL, TimeUnit.MINUTES);
-
-            log.info("MySQL Miss!");
-
-            return null;
-        }
-
-        // 若 MySQL 中存在，则将查询到的结果加入到 Redis 中
-        Map<String, Object> shopMap = BeanUtil.beanToMap(shop, new HashMap<>(),
-                CopyOptions.create()
-                        .setIgnoreNullValue(true)
-                        .setFieldValueEditor((fieldName, fieldValue) -> {
-                            if (fieldValue == null) return "";
-                            return fieldValue.toString();
-                        }));
-
-        log.info("MySQL Hit!");
-
-        stringRedisTemplate.opsForHash().putAll(tokenKey, shopMap);
-        stringRedisTemplate.expire(tokenKey, RedisConstants.CACHE_SHOP_TTL, TimeUnit.MINUTES);
-
-        // 返回结果
-        return shop;
-    }
+//    public Shop queryWithPassThrough(Long id) {
+//        String tokenKey = RedisConstants.CACHE_SHOP_KEY + id;
+//
+//        // 从 Redis 中查找商品
+//        Map<Object, Object> cachedShop = stringRedisTemplate.opsForHash().entries(tokenKey);
+//
+//        // 如果 Redis 命中了 空对象 标记，直接返回
+//        if (cachedShop.containsKey("isNull")) {
+//            log.info("Redis Hit NULL Object");
+//
+//            return null;
+//        }
+//
+//        // 若 Redis 中存在，直接返回
+//        if (!cachedShop.isEmpty()) {
+//            Shop shop = BeanUtil.fillBeanWithMap(cachedShop, new Shop(), false);
+//            log.info("Redis Hit!");
+//            return shop;
+//        }
+//
+//        // 若 Redis 中不存在，则去 MySQL 中查询
+//        log.info("Redis Miss!");
+//
+//        Shop shop = shopMapper.selectById(id);
+//
+//        // 若 MySQL 中也不存在，则返回错误
+//        if (shop == null) {
+//            Map<Object, Object> emptyMap = new HashMap<>();
+//            emptyMap.put("isNull", "true");
+//
+//            stringRedisTemplate.opsForHash().putAll(tokenKey, emptyMap);
+//            stringRedisTemplate.expire(tokenKey, RedisConstants.CACHE_NULL_TTL, TimeUnit.MINUTES);
+//
+//            log.info("MySQL Miss!");
+//
+//            return null;
+//        }
+//
+//        // 若 MySQL 中存在，则将查询到的结果加入到 Redis 中
+//        Map<String, Object> shopMap = BeanUtil.beanToMap(shop, new HashMap<>(),
+//                CopyOptions.create()
+//                        .setIgnoreNullValue(true)
+//                        .setFieldValueEditor((fieldName, fieldValue) -> {
+//                            if (fieldValue == null) return "";
+//                            return fieldValue.toString();
+//                        }));
+//
+//        log.info("MySQL Hit!");
+//
+//        stringRedisTemplate.opsForHash().putAll(tokenKey, shopMap);
+//        stringRedisTemplate.expire(tokenKey, RedisConstants.CACHE_SHOP_TTL, TimeUnit.MINUTES);
+//
+//        // 返回结果
+//        return shop;
+//    }
 
     public Shop queryWithLogicalExpire(Long id) {
         String tokenKey = RedisConstants.CACHE_SHOP_KEY + id;
