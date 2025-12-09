@@ -2,7 +2,7 @@ Study HMDP
 
 （详细的讲解以及案例去黑马的笔记查看，此笔记只写一些学习过程中偏理论的知识）
 
-### 短信登陆
+## 1. 短信登陆
 
 ![image-20250913104218165](.\note-picture\基于Session登录流程图.png)
 
@@ -90,6 +90,8 @@ java.lang.ClassCastException: class com.hmdp.entity.User cannot be cast to class
 ​	由 Spring 创建或者管理的对象可以帮忙使用依赖注入（比如类上边有`@Configuration @Component`等等的注解），而自己定义创建的对象需要自己手动进行构造函数注入。
 
 
+
+## 2. 商户查询缓存
 
 ### Redis 存储和解析
 
@@ -301,7 +303,7 @@ public Shop queryWithLogicalExpire(Long id) {
 
 
 
-### 封装Redis工具类
+### 封装Redis工具类（重点）
 
 基于StringRedisTemplate封装一个缓存工具类，满足下列需求：
 
@@ -310,6 +312,184 @@ public Shop queryWithLogicalExpire(Long id) {
 
 * 方法3：根据指定的key查询缓存，并反序列化为指定类型，利用缓存空值的方式解决缓存穿透问题
 * 方法4：根据指定的key查询缓存，并反序列化为指定类型，需要利用逻辑过期解决缓存击穿问题将逻辑进行封装
+
+
+
+#### CacheClient.java类
+
+```java
+@Slf4j
+@Component
+public class CacheClient {
+
+    // 线程池
+    private static final ExecutorService CACHE_BUILD_EXECUTOR = Executors.newFixedThreadPool(10);
+
+    private StringRedisTemplate stringRedisTemplate;
+
+    public CacheClient(StringRedisTemplate stringRedisTemplate) {
+        this.stringRedisTemplate = stringRedisTemplate;
+    }
+
+    // 将任意 Java 对象序列化为 json 并存储在 string 类型的 key 中，并且可以设置 TTL 过期时间
+    public void set(String key, Object value, Long time, TimeUnit unit) {
+        stringRedisTemplate.opsForValue().set(key, JSONUtil.toJsonStr(value), time, unit);
+    }
+
+    // 将任意 Java 对象序列化为 json 并存储在 string 类型的 key 中，并且可以设置逻辑过期时间，用于处理缓存击穿问题
+    public void setWithLogicalExpire(String key, Object value, Long time, TimeUnit unit) {
+        RedisData redisData = new RedisData();
+        redisData.setData(value);
+        redisData.setExpireTime(LocalDateTime.now().plusSeconds(unit.toSeconds(time)));
+
+        stringRedisTemplate.opsForValue().set(key, JSONUtil.toJsonStr(redisData));
+    }
+
+    // 根据指定的 key 查询缓存，并反序列化为指定类型，利用缓存空值的方式解决缓存穿透问题（）
+    public <R, ID> R queryWithPassThrough(String keyPreFix, ID id, Class<R> type,
+                                          Function<ID, R  > dbFallback, Long time, TimeUnit unit) {
+        String tokenKey = keyPreFix + id;
+
+        // 从 Redis 中查找商品
+        String json = stringRedisTemplate.opsForValue().get(tokenKey);
+
+        // 若 Redis 中存在，直接返回
+        if (StrUtil.isNotBlank(json)) { // 字符串是否为非空白，非空白的定义如下： 不为 null, 不为空字符串："" 不为空格、全角空格、制表符、换行符，等不可见字符
+            log.info("Redis Hit!");
+            return JSONUtil.toBean(json, type);
+        }
+
+        // 如果 Redis 命中了缓存的空字符串""，直接返回
+        if (json != null) {
+            log.info("Redis Hit NULL");
+            return null;
+        }
+
+        // 若 Redis 中不存在，则去 MySQL 中查询
+        log.info("Redis Miss!");
+        R r = dbFallback.apply(id);
+
+        // 若 MySQL 中也不存在，则返回错误
+        if (r == null) {
+            set(tokenKey, "", RedisConstants.CACHE_NULL_TTL, TimeUnit.MINUTES);      // 注意空对象的过期时间不用传的参数
+
+            log.info("MySQL Miss!");
+
+            return null;
+        }
+
+        // 若 MySQL 中存在，则将查询到的结果加入到 Redis 中
+        this.set(tokenKey, r, time, unit);
+        log.info("MySQL Hit!");
+
+        // 返回结果
+        return r;
+    }
+
+    // 根据指定的 key 查询缓存，并反序列化为指定类型，需要利用逻辑过期解决缓存击穿问题将逻辑进行封装
+    public <R, ID> R queryWithLogicalExpire(String keyPreFix, ID id, Class<R> type,
+                                            Function<ID, R> dbFallback, Long time, TimeUnit unit) {
+        String tokenKey = keyPreFix + id;
+
+        // 1. 热点Key已经通过JSON形式提前预热到Redis中了，从 Redis 中查找商品
+        String json = stringRedisTemplate.opsForValue().get(tokenKey);
+
+        // 2. 判断缓存是否命中
+        if (StrUtil.isBlank(json)) {
+            // 未命中则返回空
+            return null;
+        }
+
+        // 3. 命中则去判断缓存的逻辑过期字段是否有效
+        RedisData redisData = JSONUtil.toBean(json, RedisData.class);
+        JSONObject jsonObject = (JSONObject) redisData.getData();
+        R r = JSONUtil.toBean(jsonObject, type);
+        LocalDateTime expireTime = redisData.getExpireTime();
+
+        // 4. 未过期则返回商铺信息
+        if (expireTime.isAfter(LocalDateTime.now())) {
+            return r;
+        }
+
+        // 5. 过期，进行缓存重建
+        // 5.1 尝试获取锁
+        String lockKey = RedisConstants.LOCK_SHOP_KEY + id;
+        boolean isLock = trylock(lockKey);
+
+        // 5.2. 如果获取锁失败，则返回旧的商铺信息
+        if (!isLock) return r;
+
+        // 5.3 获取锁成功，则重建缓存
+        // 5.4. 二次检查缓存是否更新
+        String jsonAfterLock = stringRedisTemplate.opsForValue().get(tokenKey);
+        if (StrUtil.isNotBlank(jsonAfterLock)) {
+            RedisData newRedisData = JSONUtil.toBean(jsonAfterLock, RedisData.class);
+            JSONObject newData = (JSONObject) newRedisData.getData();
+
+            R newR = JSONUtil.toBean(newData, type);
+            if (newRedisData.getExpireTime().isAfter(LocalDateTime.now())) {
+                return newR;
+            }
+        }
+
+        // 5.5. 通过线程池，创建独立线程更新缓存
+        CACHE_BUILD_EXECUTOR.submit(() -> {
+            try {
+                Thread.sleep(200);
+                R r1 = dbFallback.apply(id);
+                this.setWithLogicalExpire(tokenKey, r1, time, unit);
+            } catch (Exception e) {
+                throw new RuntimeException(e);
+            } finally {
+                unlock(lockKey);
+            }
+        });
+
+        // 5.5. 返回结果
+        return r;
+    }
+
+    public boolean trylock(String key) {
+        Boolean flag = stringRedisTemplate.opsForValue().setIfAbsent(key, "1");
+        return BooleanUtil.isTrue(flag);
+    }
+
+    public void unlock(String key) {
+        stringRedisTemplate.delete(key);
+    }
+}
+```
+
+
+
+应用：
+
+```java
+ @Resource
+ private CacheClient cacheClient;
+
+ @Override
+ public Result queryById(Long id) {
+        // 缓存空对象方法解决缓存穿透
+//        Shop shop = cacheClient.queryWithPassThrough(
+//                RedisConstants.CACHE_SHOP_KEY, id, Shop.class,
+//                this::getById, RedisConstants.CACHE_SHOP_TTL, TimeUnit.MINUTES
+//        );
+
+
+        // 添加逻辑过期字段解决缓存击穿
+        Shop shop = cacheClient.queryWithLogicalExpire(
+                RedisConstants.CACHE_SHOP_KEY, id, Shop.class,
+                this::getById, 10L, TimeUnit.SECONDS
+        );
+     
+        if (shop == null) {
+            return Result.fail("Shop is not exist!");
+        }
+
+        return Result.ok(shop);
+    }
+```
 
 
 
@@ -322,3 +502,24 @@ if (r == null) {
 }
 ```
 
+
+
+## 3.优惠券秒杀
+
+### 全局ID生成器
+
+​	一种在分布式系统下用来生成全局唯一ID的工具
+
+​	Redis的String数据结构有自增功能，但是安全性不容易保证，因此可以通过“符号位(1bit) + 时间戳(31bit) + 序列号(32bit)”的方式来拼接。
+
+全局唯一ID生成策略：
+
+1. UUID
+2. Redis自增
+3. SnowFlake雪花算法
+4. 数据库自增（单列出来一张表用来做自增）
+
+Redis自增策略：
+
+1. 每天一个Key，方便统计订单量。
+2. ID构造为：符号位(1bit) + 时间戳(31bit) + 序列号(32bit)
