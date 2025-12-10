@@ -526,6 +526,14 @@ Redis自增策略：
 
 
 
+### 实现秒杀下单
+
+涉及到两张及两张表以上的业务逻辑，记得加`@Transactional`
+
+## [⭐️乐观锁和悲观锁](https://javaguide.cn/java/concurrent/java-concurrent-questions-02.html#⭐️乐观锁和悲观锁)
+
+
+
 ## 开发中遇到的问题
 
 ### 逻辑过期方案查询商铺时为空
