@@ -54,7 +54,10 @@ public class VoucherOrderServiceImpl extends ServiceImpl<VoucherOrderMapper, Vou
         }
 
         // 5. 扣减库存
-        seckillVoucherService.update().setSql("stock = stock - 1").eq("voucher_id", voucherId);
+        boolean success = seckillVoucherService.update().setSql("stock = stock - 1").eq("voucher_id", voucherId).update();
+        if (!success) {
+            return Result.fail("优惠券已被抢光！");
+        }
 
         // 6. 创建并返回订单
         VoucherOrder voucherOrder = new VoucherOrder();
