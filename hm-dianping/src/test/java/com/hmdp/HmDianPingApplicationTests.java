@@ -25,7 +25,7 @@ class HmDianPingApplicationTests {
 
     @Test
     public void saveShop2Redis() {
-        shopService.saveShop2Redis(1L, 10L);
+        shopService.saveShop2Redis(2L, 10L);
     }
 
     @Test
