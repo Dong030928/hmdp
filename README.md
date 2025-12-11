@@ -532,6 +532,68 @@ Redis自增策略：
 
 ## [⭐️乐观锁和悲观锁](https://javaguide.cn/java/concurrent/java-concurrent-questions-02.html#⭐️乐观锁和悲观锁)
 
+```java
+boolean success = seckillVoucherService.update()
+                .setSql("stock = stock - 1")
+                .eq("voucher_id", voucherId)
+                .gt("stock", 0)
+                .update();
+```
+
+
+
+在高并发秒杀/优惠券发放系统中，**单一库存记录（单行/键）会成为全链路的最大串行瓶颈与热点**，其根本原因在于：
+
+1. 存储层锁粒度过粗
+   - MySQL InnoDB 行锁、次键锁（Gap/Next-Key Lock）导致大量线程在同一行上发生锁等待与锁升级，甚至引发死锁检测开销。
+   - Redis 单 key 成为超级热点，引发单线程执行器排队、CPU 100% 以及频繁的缓存行伪共享（false sharing）。
+2. **原子操作竞争放大** 无论是 UPDATE ... WHERE stock > 0 的乐观锁重试，还是 DECR/INCRBY 的单指令 CAS，都会退化为串行执行，实际吞吐被限制在单核/单实例级别（MySQL ~5k TPS，Redis 单 key ~100k QPS）。
+3. **缓存一致性与网络放大效应** 单热点会引发大规模缓存失效风暴（thundering herd）、MQ 堆积、DB 主从延迟激增，形成系统级雪崩。
+
+**业界一致的解决方案是对库存进行多维度热分散（Hotspot Dispersion）**，核心思想是**将单一逻辑库存 → 多条物理计数单元**，常见层次如下：
+
+- **L0**：Nginx/OpenResty Lua 共享内存槽位（百～千级 QPS 直接本地拦截）
+- **L1**：进程内分段计数器（LongAdder/AtomicLongArray 8～64 段，百万级 QPS 本地消化）
+- **L2**：Redis 分桶/分片（64～1024 个独立 key，通常配合 Lua 脚本原子扣减）
+- **L3**：分布式锁/事务表仅用于最终一致性补偿
+
+通过上述多层、粗粒度到细粒度的库存拆分，将原来集中在单一行/单 key 上的指数级锁竞争，转化为大量独立计数单元的近似无锁并行操作，使系统整体吞吐量提升 1～3 个数量级，同时将超卖风险控制在可补偿的千分级以内。
+
+
+
+### 一人一单功能
+
+不建议把`synchronized`加在方法上，因为如果这样，每个请求过来之后都会加上锁，从而让业务变成了串行执行，严重影响了性能。因此只需要针对不同的用户（userId）加上不同的锁就可以了。
+
+
+
+**在同一个类里，@Transactional 方法 A 调用了本类中另一个 @Transactional 方法 B，为什么事务完全不生效？**
+
+答： **因为你直接调用的是 this.B()，走的不是 Spring 的代理对象，而是直接走原生对象，Spring 的 AOP 切面（包括 @Transactional）完全被绕过。**
+
+
+
+解决方案：通过AOP拿到代理对象
+
+```java
+		Long userId = UserHolder.getUser().getId();
+        synchronized (userId.toString().intern()) {
+            IVoucherOrderService proxy = (IVoucherOrderService) AopContext.currentProxy();
+            return proxy.createVoucherOrder(voucherId);
+        }
+```
+
+引入依赖：
+
+```xml
+<dependency>
+    <groupId>org.aspectj</groupId>
+    <artifactId>aspectjweaver</artifactId>
+</dependency>
+```
+
+在启动类上添加注解 `@EnableAspectJAutoProxy(exposeProxy = true)`
+
 
 
 ## 开发中遇到的问题
