@@ -563,9 +563,9 @@ boolean success = seckillVoucherService.update()
 
 ### 一人一单功能
 
-不建议把`synchronized`加在方法上，因为如果这样，每个请求过来之后都会加上锁，从而让业务变成了串行执行，严重影响了性能。因此只需要针对不同的用户（userId）加上不同的锁就可以了。
+不建议把`synchronized`加在方法上，因为如果这样，每个请求过来之后都会加上锁，从而让业务变成了串行执行，严重影响了性能。因此只需要针对不同的用户（userId）加上不同的锁就可以了（悲观锁）。
 
-
+注意在释放锁的时候一定是要在事务提交后，而通过`@Transactional`注解标识的方法，是在方法结束之后才提交事务的，因此悲观锁的范围应该是一整个方法。
 
 **在同一个类里，@Transactional 方法 A 调用了本类中另一个 @Transactional 方法 B，为什么事务完全不生效？**
 
@@ -577,6 +577,10 @@ boolean success = seckillVoucherService.update()
 
 ```java
 		Long userId = UserHolder.getUser().getId();
+
+/**
+*在 Java 中，synchronized 锁的是对象的内存地址，而非字符串的内容。Long.toString() 返回的是堆上新的 String 实例，不同线程拿到的是不同对象，导致锁失效。必须通过 .intern() 将字符串放入常量池，才能保证同一个用户在整个 JVM 生命周期内始终持有同一把锁对象，从而实现正确、高效的‘按用户分片锁’（per-user locking）。
+*/
         synchronized (userId.toString().intern()) {
             IVoucherOrderService proxy = (IVoucherOrderService) AopContext.currentProxy();
             return proxy.createVoucherOrder(voucherId);
@@ -593,6 +597,60 @@ boolean success = seckillVoucherService.update()
 ```
 
 在启动类上添加注解 `@EnableAspectJAutoProxy(exposeProxy = true)`
+
+
+
+单体项目在单机下，`synchronized`可以锁住。但是如果在集群下（项目部署在多个服务器以实现负载均衡），便会有多个tomcat，也即多个JVM，而每个JVM内部的锁监视器相互独立，因此每一个服务器至少有一个都会成功，存在线程安全问题。
+
+要实现多个JVM只能使用同一把锁，分布式锁应运而生。
+
+
+
+## 4. 分布式锁
+
+基于 Redis 实现分布式锁时需要实现的两个基本方法：
+
+* 获取锁：
+
+  * 互斥：确保只能有一个线程获取锁
+  * 非阻塞：尝试一次，成功返回true，失败返回false
+
+  ```markdown
+  SET lock thread1 NX EX 10
+  # NX是互斥，EX是设置超时时间
+  ```
+
+  
+
+* 释放锁：
+
+  * 手动释放
+  * 超时释放：获取锁时添加一个超时时间
+
+
+
+
+**负载均衡：**
+
+使用 Nginx 反向代理，只需要写下这样一段配置：
+
+```
+upstream backend {
+    server 192.168.1.10;
+    server 192.168.1.11;
+    server 192.168.1.12;
+}
+
+location / {
+    proxy_pass http://backend;
+}
+```
+
+由 3 台服务器组成了一个集群，Nginx 会自动把收到的请求分配给它们。
+
+
+
+
 
 
 
