@@ -315,7 +315,7 @@ public Shop queryWithLogicalExpire(Long id) {
 
 
 
-#### CacheClient.java类
+#### ！CacheClient.java类（泛型、线程池...）
 
 ```java
 @Slf4j
@@ -622,7 +622,7 @@ boolean success = seckillVoucherService.update()
 
   
 
-* 释放锁：
+* 释放锁：（**注意释放锁时，要判断锁标识是否一致**）
 
   * 手动释放
   * 超时释放：获取锁时添加一个超时时间
@@ -650,13 +650,267 @@ location / {
 
 
 
+```java
+// Redis 实现分布式锁
+        SimpleRedisLock lock = new SimpleRedisLock("order:" + userId, stringRedisTemplate);
+        boolean isLock = lock.trylock(1200L);
+
+        if (!isLock) {
+            return Result.fail("服务器繁忙，请稍后再试！");
+        }
+
+        try {	
+            // AopContext.currentProxy() 可能抛异常（未开启@EnableAspectJAutoProxy(exposeProxy = true)）
+            // proxy.createVoucherOrder(voucherId) 内部有 @Transactional，也可能因回滚抛异常
+            IVoucherOrderService proxy = (IVoucherOrderService) AopContext.currentProxy();
+            return proxy.createVoucherOrder(voucherId);
+        } finally {
+            lock.unlock();
+        }
+```
+
+
+
+### 改进Redis分布式锁
+
+修改之前的分布式锁实现，满足：
+
+在获取锁时存入线程标识，UUID拼接上线程的信息（如Name，Id）
+在释放锁时先获取锁中的线程标示，判断是否与当前线程标示一致
+
+* 如果一致则释放锁
+* 如果不一致则不释放锁
+
+核心逻辑：在存入锁时，放入自己线程的标识，在删除锁时，判断当前这把锁的标识是不是自己存入的，如果是，则进行删除，如果不是，则不进行删除。
+
+```java
+public class SimpleRedisLock implements ILock {
+
+    private StringRedisTemplate stringRedisTemplate;
+    private final String KEY_PREFIX = "lock:";
+    private final String ID_PREFIX = UUID.randomUUID().toString(true) + "-";
+    private final String name;
+
+    public SimpleRedisLock(String name, StringRedisTemplate stringRedisTemplate) {
+        this.stringRedisTemplate = stringRedisTemplate;
+        this.name = name;
+    }
+
+    @Override
+    public boolean trylock(Long timeoutSec) {
+        // 获取锁标识
+        String lockKey = KEY_PREFIX + name;
+        String lockValue = ID_PREFIX + Thread.currentThread().getName();
+
+        // 获取锁
+        Boolean isSuccess = stringRedisTemplate.opsForValue()
+                .setIfAbsent(lockKey, lockValue, timeoutSec, TimeUnit.SECONDS);
+
+        return Boolean.TRUE.equals(isSuccess);
+    }
+
+    @Override
+    public void unlock() {
+        String curLockValue = ID_PREFIX + Thread.currentThread().getName();
+        String lockValue = stringRedisTemplate.opsForValue().get(KEY_PREFIX + name);
+
+        if (curLockValue.equals(lockValue)) {
+            stringRedisTemplate.delete(KEY_PREFIX + name);
+        }
+    }
+
+}
+```
+
+
+
+### Lua脚本实现分布式锁的原子性
+
+由于负载均衡，多个线程的请求可能到不同的服务器，因此JVM并不相同，故当线程1判断完锁标识正准备释放时，线程1所在的JVM出发了Full GC，导致所有业务停滞，且线程1获取的锁超时释放，而此时恰好线程2所在的服务器可以正常运行，获取到了锁。当线程1恢复运行后，，由于已经判断过锁标识是一致的，故直接执行释放锁，导致误删了线程2的锁。因此，要**保证判断锁一致性和释放锁两个操作的原子性**。
+
+![](D:\Code\Java\hmdp\note-picture\分布式锁的原子性问题.png)
+
+
+
+![](D:\Code\Java\hmdp\note-picture\Lua.png)
+
+```lua
+-- 这里的 KEYS[1] 就是锁的key，这里的ARGV[1] 就是当前线程标示
+-- 获取锁中的标示，判断是否与当前线程标示一致
+if (redis.call('GET', KEYS[1]) == ARGV[1]) then
+    -- 一致，则删除锁
+    redis.call('DEL', KEYS[1]);
+end
+
+-- 不一致，则直接返回
+return 0;
+```
+
+
+
+`StringRedisTemplate.execute` 执行 Lua 脚本，保证了判断锁一致性和释放锁两个操作的原子性。
+
+```java
+// <T> 为Lua脚本的返回类型
+private static final DefaultRedisScript<Long> UNLOCK_SCRIPT;
+static {
+    UNLOCK_SCRIPT = new DefaultRedisScript<>();
+    UNLOCK_SCRIPT.setLocation(new ClassPathResource("unlock.lua"));
+    UNLOCK_SCRIPT.setResultType(Long.class);	// 一定写，要不然抛异常
+}
+
+public void unlock() {
+    // 调用lua脚本
+    stringRedisTemplate.execute(
+            UNLOCK_SCRIPT,
+            Collections.singletonList(KEY_PREFIX + name),	// Key为空就写：Collections.emptyList()
+            ID_PREFIX + Thread.currentThread().getId()	// 注意一定是字符串
+    );
+}
+```
+
+
+
+### Redisson
+
+配置Redisson时不建议和SpringBoot中的redis配置混在一起，建议自己配置
+
+```xml
+<dependency>
+   <groupId>org.redisson</groupId>
+   <artifactId>redisson</artifactId>
+   <version>3.52.0</version>
+</dependency>
+```
+
+
+
+在config包下新建`RedissonConfig.java`，然后进行配置
+
+```java
+@Configuration
+public class RedissonConfig {
+
+    @Bean
+    public RedissonClient redissonClient() {
+        Config config = new Config();
+
+        config.useSingleServer()
+                .setAddress("redis://127.0.0.1:6379")
+                .setPassword("123456");
+
+        return Redisson.create(config);
+    }
+
+}
+```
+
+
+
+
+
+可重入锁原理
+
+通过Redis的哈希结构，记录线程信息以及该线程获取锁的次数。
+
+比如：lock   thread1   2
+
+
+
+### ！Redisson分布式锁原理（实战篇P20）
+
+听不懂，跳了，什么时候用到了再回来听
+
+
+
+| 阶段                     | 方案                            | 原理核心                                                     | 优点                                                         | 缺陷/风险                                                    |
+| ------------------------ | ------------------------------- | ------------------------------------------------------------ | ------------------------------------------------------------ | ------------------------------------------------------------ |
+| 1. 不可重入的简单版      | 手写 SETNX + EXPIRE             | 用 `SET key value NX EX` 加锁，过期自动释放                  | 实现简单                                                     | - 不可重入 - SETNX 和 EXPIRE 非原子（可能死锁） - 无自动续期，业务超长就锁过期 - 无法重试/公平锁 |
+| 2. 可重入的可靠版        | 手写 Lua 脚本 + Hash + WatchDog | - 用 Hash 结构存储 {lockKey: {threadId: 重入次数}} - Lua 脚本保证加/释锁原子性 - 后台线程（WatchDog）定时续期 - 发布订阅 channel 唤醒等待线程 | - 可重入 - 自动续期防死锁 - 锁超时可控 - 支持阻塞等待/tryLock | - 自己实现太复杂，容易漏坑 - 主从复制场景下可能失效（异步复制导致锁丢失） |
+| 3. 多节点红锁（RedLock） | Redisson 的 RLock.multiLock     | 在多个独立的 Redis 实例（节点）上同时获取锁，只有多数节点（N/2+1）成功才算加锁成功 | - 避免单点故障 - 高可用                                      | - 性能开销大（多节点串行加锁） - 实现复杂，争议较多（官方不完全推荐日常使用） |
+
+
+
+## 5. 秒杀优化
+
+下单流程操作中，又有很多操作是要去操作数据库的，而且还是一个线程串行执行， 这样就会导致我们的程序执行的很慢，所以我们需要异步程序执行
+
+
+
+### 阻塞队列
+
+**创建：**
+
+```java
+private BlockingQueue<ClassType> orderTasks = new ArrayBlockingQueue<>(容量);
+```
+
+
+
+**入队：**
+
+| 方法                      | 队列满时行为                       | 是否阻塞         |
+| ------------------------- | ---------------------------------- | ---------------- |
+| `add(e)`                  | **抛异常** `IllegalStateException` | 否               |
+| `offer(e)`                | 返回 `false`                       | 否               |
+| `put(e)`                  | 一直等到有空间（可被中断）         | **是**           |
+| `offer(e, timeout, unit)` | 等一段时间，仍满则返回 `false`     | **是（有上限）** |
+
+
+
+**出队：**
+
+| 方法                  | 队列空时行为                        | 是否阻塞         |
+| --------------------- | ----------------------------------- | ---------------- |
+| `remove()`            | **抛异常** `NoSuchElementException` | 否               |
+| `poll()`              | 返回 `null`                         | 否               |
+| `take()`              | 一直等到有元素（可被中断）          | **是**           |
+| `poll(timeout, unit)` | 等一段时间，仍空则返回 `null`       | **是（有上限）** |
+
+
+
+**选型建议：**
+
+- 需要背压、容量明确：`ArrayBlockingQueue` / 有界 `LinkedBlockingQueue`
+- 要优先级：`PriorityBlockingQueue`
+- 要延迟：`DelayQueue`
+- 要“生产者必须等消费者接手”：`SynchronousQueue`
+- 高并发任务移交：`LinkedTransferQueue`
+
+
+
+由于用户随时都可能来抢购，所以线程池的任务应该在类初始化完后就执行，可以通过Spring提供的`@PostConstruct`注解来实现
+
+```java
+private ExecutorService SECKILL_ORDER_EXECUTOR = Executors.newSingleThreadExecutor();
+
+@PostConstruct
+private void init() {
+    SECKILL_ORDER_EXECUTOR.submit(new VoucherOrderHandler());
+}
+```
+
+
+
+任务里，获取订单信息，处理订单
+
+
+
+注意，`AopContext`本质上也是通过ThreadLocal来获取的
+
+
+
+**注意：**
+
+BlockingQueue使用的是JDK里的，用的是JVM内存
+
 
 
 
 
 ## 开发中遇到的问题
 
-### 逻辑过期方案查询商铺时为空
+**逻辑过期方案查询商铺时为空**
 
 1.在使用逻辑过期方案查询商铺时，发现同一个 id 在 Controller 能收到参数，但 Service 层却直接返回 null。 
 
@@ -667,3 +921,9 @@ location / {
 2.现象：使用互斥锁方案查询时，无法命中通过逻辑过期方式预热到 Redis 的数据 
 
 根本原因：两种方案在同一个 key 下使用了完全不同的数据结构—— 逻辑过期存的是 RedisData（外层结构：{expireTime + data{Shop}}） 互斥锁存的是纯 Shop 实体（散装 field-value） 导致同 key 异结构，互相完全读不到，造成“缓存明明在，但就是查不到”的终极玄学 bug 解决方案：全局统一数据结构（推荐全项目使用 String + JSON），所有缓存操作强制走统一工具类 CacheClient，杜绝 Hash 与 String 混用
+
+
+
+**通过Lua脚本实现秒杀功能时，前端访问优惠券显示服务异常**
+
+原因：由于访问的是先前的优惠券，信息未加入到redis，故在执行lua脚本时，redis中比对的值为空，引发服务器报错。
