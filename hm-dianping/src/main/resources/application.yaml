@@ -20,8 +20,21 @@ spring:
         time-between-eviction-runs: 10s
   jackson:
     default-property-inclusion: non_null # JSON处理时忽略非空字段
+
+rocketmq:
+  name-server: localhost:9876
+  producer:
+    group: seckill-order-consumer-group
+    retry-times-when-send-failed: 3
+    send-message-timeout: 3000
+  consumer:
+    group: my-consumer-group
+
+
+
 mybatis-plus:
   type-aliases-package: com.hmdp.entity # 别名扫描包
+
 logging:
   level:
     com.hmdp: debug

@@ -3,12 +3,15 @@ package com.hmdp.service.impl;
 import com.hmdp.dto.Result;
 import com.hmdp.entity.VoucherOrder;
 import com.hmdp.mapper.VoucherOrderMapper;
+import com.hmdp.rocketmq.entity.SeckillOrderMsg;
 import com.hmdp.service.ISeckillVoucherService;
 import com.hmdp.service.IVoucherOrderService;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import com.hmdp.utils.RedisIdWorker;
+import com.hmdp.utils.RocketMQConstants;
 import com.hmdp.utils.UserHolder;
 import lombok.extern.slf4j.Slf4j;
+import org.apache.rocketmq.spring.core.RocketMQTemplate;
 import org.redisson.api.RedissonClient;
 import org.springframework.aop.framework.AopContext;
 import org.springframework.core.io.ClassPathResource;
@@ -46,7 +49,10 @@ public class VoucherOrderServiceImpl extends ServiceImpl<VoucherOrderMapper, Vou
     @Resource
     private RedissonClient redissonClient;      // 分布式锁 Redisson
 
-    private BlockingQueue<VoucherOrder> orderTasks = new ArrayBlockingQueue<>(1024 * 1024);      // 阻塞队列
+    @Resource
+    private RocketMQTemplate rocketMQTemplate;
+
+//    private BlockingQueue<VoucherOrder> orderTasks = new ArrayBlockingQueue<>(1024 * 1024);      // 阻塞队列
 
     private ExecutorService SECKILL_ORDER_EXECUTOR = Executors.newSingleThreadExecutor();
 
@@ -56,27 +62,27 @@ public class VoucherOrderServiceImpl extends ServiceImpl<VoucherOrderMapper, Vou
     /**
      * 在类初始化后，就开始提交任务
      */
-    @PostConstruct
-    private void init() {
-        SECKILL_ORDER_EXECUTOR.submit(new VoucherOrderHandler());
-    }
-
-    private class VoucherOrderHandler implements Runnable {
-
-        @Override
-        public void run() {
-            while (true) {
-                try {
-                    VoucherOrder voucherOrder = orderTasks.take();
-
-                    proxy.createVoucherOrder(voucherOrder);
-                } catch (Exception e) {
-                    log.error("处理订单异常", e);
-                }
-
-            }
-        }
-    }
+//    @PostConstruct
+//    private void init() {
+//        SECKILL_ORDER_EXECUTOR.submit(new VoucherOrderHandler());
+//    }
+//
+//    private class VoucherOrderHandler implements Runnable {
+//
+//        @Override
+//        public void run() {
+//            while (true) {
+//                try {
+//                    VoucherOrder voucherOrder = orderTasks.take();
+//
+//                    proxy.createVoucherOrder(voucherOrder);
+//                } catch (Exception e) {
+//                    log.error("处理订单异常", e);
+//                }
+//
+//            }
+//        }
+//    }
 
     private static final DefaultRedisScript<Long> SECKILL_SCRIPT;
     static {
@@ -88,12 +94,13 @@ public class VoucherOrderServiceImpl extends ServiceImpl<VoucherOrderMapper, Vou
     @Override
     public Result seckillVoucherByScript(Long voucherId) {
         Long userId = UserHolder.getUser().getId();
+        long orderId = redisIdWorker.nextId("order");
 
         // Lua 脚本实现秒杀库存、一人一单、是否抢购成功的逻辑
         Long result = stringRedisTemplate.execute(
                 SECKILL_SCRIPT,
                 Collections.emptyList(),
-                String.valueOf(voucherId), String.valueOf(userId)
+                String.valueOf(voucherId), String.valueOf(userId), String.valueOf(orderId)
         );
         int r = result.intValue();
         if (r != 0) {
@@ -101,20 +108,52 @@ public class VoucherOrderServiceImpl extends ServiceImpl<VoucherOrderMapper, Vou
         }
 
         // 抢购成功
-        // 创建订单实体
-        VoucherOrder voucherOrder = new VoucherOrder();
-        long orderId = redisIdWorker.nextId("order");
-        voucherOrder.setId(orderId);        // 订单 ID
-        voucherOrder.setUserId(userId);     // 用户 ID
-        voucherOrder.setVoucherId(voucherId);   // 优惠券 ID
+        // 将订单信息发送到 MQ
+        String destination = RocketMQConstants.SECKILL_TOPIC + ":" + RocketMQConstants.SECKILL_TAG;
+        SeckillOrderMsg msg = new SeckillOrderMsg(orderId, userId, voucherId);
 
-        // 将订单信息保存到阻塞队列
-        if (!orderTasks.offer(voucherOrder)) {
-            return Result.fail("系统繁忙，请稍后再试！");
+        try {
+            log.info("发送下单...");
+            rocketMQTemplate.syncSend(destination, msg);
+            log.info("发送下单消息成功！");
+        } catch (Exception e) {
+            log.error("发送下单消息失败，orderId={}", orderId, e);
+            return Result.fail("系统繁忙，请稍后重试");
         }
 
         return Result.ok(orderId);
     }
+
+//    @Override
+//    public Result seckillVoucherByScript(Long voucherId) {
+//        Long userId = UserHolder.getUser().getId();
+//
+//        // Lua 脚本实现秒杀库存、一人一单、是否抢购成功的逻辑
+//        Long result = stringRedisTemplate.execute(
+//                SECKILL_SCRIPT,
+//                Collections.emptyList(),
+//                String.valueOf(voucherId), String.valueOf(userId)
+//        );
+//        int r = result.intValue();
+//        if (r != 0) {
+//            return Result.fail(r == 1 ? "优惠券库存不足，谢谢参与！" : "请勿重复抢购");
+//        }
+//
+//        // 抢购成功
+//        // 创建订单实体
+//        VoucherOrder voucherOrder = new VoucherOrder();
+//        long orderId = redisIdWorker.nextId("order");
+//        voucherOrder.setId(orderId);        // 订单 ID
+//        voucherOrder.setUserId(userId);     // 用户 ID
+//        voucherOrder.setVoucherId(voucherId);   // 优惠券 ID
+//
+//        // 将订单信息保存到阻塞队列
+//        if (!orderTasks.offer(voucherOrder)) {
+//            return Result.fail("系统繁忙，请稍后再试！");
+//        }
+//
+//        return Result.ok(orderId);
+//    }
 
     /**
     @Override

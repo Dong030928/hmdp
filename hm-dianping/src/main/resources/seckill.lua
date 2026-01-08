@@ -6,6 +6,7 @@
 
 local voucherId = ARGV[1];
 local userId = ARGV[2];
+local orderId = ARGV[3];
 
 local stockKey = "seckill:stock:" .. voucherId;
 local orderKey = "seckill:order:" .. voucherId;
@@ -16,11 +17,11 @@ if (tonumber(redis.call('get', stockKey)) <= 0) then
 end
 
 -- 判断用户是否重复下单，重复下单返回 2
-if (redis.call('sismember', orderKey, userId) == 1) then
+if (redis.call('hexists', orderKey, userId) == 1) then
     return 2;
 end
 
 redis.call('incrby', stockKey, -1);
-redis.call('sadd', orderKey, userId);
+redis.call('hset', orderKey, userId, orderId);
 
 return 0;

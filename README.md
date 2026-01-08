@@ -835,8 +835,6 @@ public class RedissonConfig {
 
 下单流程操作中，又有很多操作是要去操作数据库的，而且还是一个线程串行执行， 这样就会导致我们的程序执行的很慢，所以我们需要异步程序执行
 
-
-
 ### 阻塞队列
 
 **创建：**
@@ -892,19 +890,89 @@ private void init() {
 
 
 
-任务里，获取订单信息，处理订单
+> `AopContext`本质上也是通过ThreadLocal来获取的
 
 
 
-注意，`AopContext`本质上也是通过ThreadLocal来获取的
+> `BlockingQueue`是 JVM 内的进程内队列，受堆内存限制，且不具备跨进程与持久化等分布式能力；当需要跨服务通信、解耦、削峰或可靠投递时，通常引入独立的消息队列服务（MQ）。
 
 
 
-**注意：**
+### 消息队列
 
-BlockingQueue使用的是JDK里的，用的是JVM内存
+消息队列要求消费者进行一次确认
+
+Redis实现消息队列有三种常见做法：`List`、`Pub/Sub`、`Streams`（真正更像 MQ 的是 Streams）
 
 
+
+#### RocketMQ
+
+引入依赖
+
+```xml
+<!-- Spring Boot RocketMQ 4.x老版本 依赖 -->
+        <dependency>
+            <groupId>org.apache.rocketmq</groupId>
+            <artifactId>rocketmq-spring-boot-starter</artifactId>
+            <version>2.2.3</version>
+        </dependency>
+```
+
+
+
+application.yaml
+
+```yaml
+rocketmq:
+  name-server: localhost:9876
+  producer:
+    group: my-producer-group
+    retry-times-when-send-failed: 3
+    send-message-timeout: 3000
+  consumer:
+    group: my-consumer-group
+```
+
+
+
+ProducerService.java
+
+```java
+@Component
+public class ProducerService {
+
+    @Resource
+    private RocketMQTemplate rocketMQTemplate;
+
+    public void testSend() {
+        rocketMQTemplate.syncSend("test:tag1", "hello, rocketMQ!");
+    }
+}
+```
+
+
+
+ConsumerService.java
+
+```java
+@Component
+@RocketMQMessageListener(topic = "test", selectorExpression = "tag1", consumerGroup = "${rocketmq.consumer.group}")
+public class ConsumerService implements RocketMQListener<String> {
+
+    @Override
+    public void onMessage(String message) {
+        System.out.println("received message: " + message);
+    }
+
+}
+```
+
+
+
+- `@RocketMQMessageListener(topic=...)` 里的 **topic 只能写纯 topic 名**（例如 `test`）
+- tag 过滤要写在 `selectorExpression`（例如 `tag1` 或 `*`）
+- 发送端才用 `"topic:tag"` 这种 destination 格式（例如 `"test:tag1"`）
 
 
 
