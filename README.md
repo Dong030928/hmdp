@@ -911,8 +911,7 @@ Redis实现消息队列有三种常见做法：`List`、`Pub/Sub`、`Streams`（
 引入依赖
 
 ```xml
-<!-- Spring Boot RocketMQ 4.x老版本 依赖 -->
-        <dependency>
+		<dependency>
             <groupId>org.apache.rocketmq</groupId>
             <artifactId>rocketmq-spring-boot-starter</artifactId>
             <version>2.2.3</version>

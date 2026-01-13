@@ -34,6 +34,9 @@ public class BlogController {
 
     @PostMapping
     public Result saveBlog(@RequestBody Blog blog) {
+        if (blog.getShopId() == null) {
+            return Result.fail("未选择关联商铺！");
+        }
         // 获取登录用户
         UserDTO user = UserHolder.getUser();
         blog.setUserId(user.getId());
