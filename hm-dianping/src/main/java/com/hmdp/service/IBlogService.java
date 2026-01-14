@@ -16,4 +16,6 @@ public interface IBlogService extends IService<Blog> {
 
     public Result queryBlogById(Long id);
 
+    public Result queryHotBlog(Integer current);
+
 }
