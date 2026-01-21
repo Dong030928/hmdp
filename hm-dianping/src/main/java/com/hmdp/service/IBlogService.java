@@ -18,4 +18,6 @@ public interface IBlogService extends IService<Blog> {
 
     public Result queryHotBlog(Integer current);
 
+    public Result saveBlog(Blog blog);
+
 }
