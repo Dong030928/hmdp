@@ -118,7 +118,9 @@ public class BlogServiceImpl extends ServiceImpl<BlogMapper, Blog> implements IB
     }
 
     private void isBlogLiked(Blog blog) {
-        Long userId = UserHolder.getUser().getId();
+        UserDTO user = UserHolder.getUser();
+        Long userId = (Long) user.getId();
+
         String key = RedisConstants.BLOG_LIKED_KEY + blog.getId();
         Boolean isMember = stringRedisTemplate.opsForSet().isMember(key, userId.toString());
 
