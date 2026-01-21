@@ -20,4 +20,5 @@ public interface IBlogService extends IService<Blog> {
 
     public Result saveBlog(Blog blog);
 
+    Result likeBlog(Long id);
 }
