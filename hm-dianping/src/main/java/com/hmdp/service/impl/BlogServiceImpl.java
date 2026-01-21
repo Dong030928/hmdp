@@ -44,10 +44,14 @@ public class BlogServiceImpl extends ServiceImpl<BlogMapper, Blog> implements IB
         // 获取当前页数据
         List<Blog> records = page.getRecords();
         // 查询用户
-        records.forEach(blog -> {
-            this.queryBlogUser(blog);
-            this.isBlogLiked(blog);
-        });
+        records.forEach(this::queryBlogUser);
+
+        UserDTO user = UserHolder.getUser();
+        if (user == null) {
+            records.forEach(blog -> blog.setIsLike(false));
+        } else {
+            records.forEach(this::isBlogLiked);
+        }
 
         return Result.ok(records);
     }
@@ -118,8 +122,7 @@ public class BlogServiceImpl extends ServiceImpl<BlogMapper, Blog> implements IB
     }
 
     private void isBlogLiked(Blog blog) {
-        UserDTO user = UserHolder.getUser();
-        Long userId = (Long) user.getId();
+        Long userId = UserHolder.getUser().getId();
 
         String key = RedisConstants.BLOG_LIKED_KEY + blog.getId();
         Boolean isMember = stringRedisTemplate.opsForSet().isMember(key, userId.toString());
