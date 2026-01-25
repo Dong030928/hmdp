@@ -26,8 +26,6 @@ public class BlogController {
 
     @Resource
     private IBlogService blogService;
-    @Resource
-    private IUserService userService;
 
     /**
      * 查看博客详情页
@@ -52,6 +50,11 @@ public class BlogController {
     @PutMapping("/like/{id}")
     public Result likeBlog(@PathVariable("id") Long id) {
         return blogService.likeBlog(id);
+    }
+
+    @GetMapping("/likes/{id}")
+    public Result queryBlogLikedUser(@PathVariable("id") Long id) {
+        return blogService.queryBlogLikedUser(id);
     }
 
     @GetMapping("/of/me")
