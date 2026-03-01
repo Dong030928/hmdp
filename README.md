@@ -975,6 +975,133 @@ public class ConsumerService implements RocketMQListener<String> {
 
 
 
+## 6. 达人探店
+
+### 点赞功能（对黑马的优化）
+
+黑马的点赞实现：`SISMEMBER 判断 → MySQL liked ±1 → Redis SADD/SREM`（或先 DB 后 Redis）。
+并发时两个请求可能都读到同一个旧状态（都认为未点赞/已点赞），从而都执行 `liked+1/-1`，出现 **+2/-2**，而 Redis set 最终最多只会变化一次，导致不一致。
+
+黑马的代码：
+
+```java
+ @Override
+    public Result likeBlog(Long id){
+        // 1.获取登录用户
+        Long userId = UserHolder.getUser().getId();
+        // 2.判断当前登录用户是否已经点赞
+        String key = BLOG_LIKED_KEY + id;
+        Boolean isMember = stringRedisTemplate.opsForSet().isMember(key, userId.toString());
+        if(BooleanUtil.isFalse(isMember)){
+             //3.如果未点赞，可以点赞
+            //3.1 数据库点赞数+1
+            boolean isSuccess = update().setSql("liked = liked + 1").eq("id", id).update();
+            //3.2 保存用户到Redis的set集合
+            if(isSuccess){
+                stringRedisTemplate.opsForSet().add(key,userId.toString());
+            }
+        }else{
+             //4.如果已点赞，取消点赞
+            //4.1 数据库点赞数-1
+            boolean isSuccess = update().setSql("liked = liked - 1").eq("id", id).update();
+            //4.2 把用户从Redis的set集合移除
+            if(isSuccess){
+                stringRedisTemplate.opsForSet().remove(key,userId.toString());
+            }
+        }
+```
+
+
+
+**解决方案：**
+
+不要用 `SISMEMBER` 的结果直接决定要不要改 DB；用 Redis 的**原子写操作返回值**做“门闸”：
+
+- 点赞：`SADD` 返回 **1** 才 `liked+1`
+- 取消：`SREM` 返回 **1** 才 `liked-1`
+   这样并发/重复请求只有一个会真正改计数，计数不会多加/多减。
+
+优化后的代码：
+
+```java
+Long userId = UserHolder.getUser().getId();
+String key = RedisConstants.BLOG_LIKED_KEY + id;
+
+Long added = stringRedisTemplate.opsForSet().add(key, userId.toString());
+if (added != null && added == 1) {
+    update().setSql("liked = liked + 1").eq("id", id).update();
+    return Result.ok();
+}
+
+Long removed = stringRedisTemplate.opsForSet().remove(key, userId.toString());
+if (removed != null && removed == 1) {
+    update().setSql("liked = liked - 1").eq("id", id).update();
+}
+
+return Result.ok();
+
+```
+
+
+
+### 点赞排行
+
+1. 用Redis中的 `SortedSet` 代替原有的 `Set`，使点赞的用户有序。
+
+```java
+// 向 ZSet 中添加，@return Boolean
+// 返回 true：本次调用确实新增了一个成员（member 之前不在这个 ZSet 里）
+// 返回 false：member 原本就存在，这次只是更新了它的 score（或写入同样的 score）
+Boolean isAdd = stringRedisTemplate.opsForZSet().add(key, userId.toString(), System.currentTimeMillis());
+
+// 从 ZSet 中删除，@return Long
+// 返回 1：确实移除了该 member（之前存在）
+// 返回 0：没移除任何东西（member 原本就不存在，或 key 不存在）
+// 如果一次传多个 member（可变参数），返回值可能是 0..N（从 ZSet 里实际删除掉的成员数量）
+Long remove = stringRedisTemplate.opsForZSet().remove(key, userId.toString());
+
+// 从 ZSet 中取
+// 1. 返回当时存的分数
+Double score = stringRedisTemplate.opsForZSet().score(key, userId.toString());
+// 2. zrange key start end，从下标start开始，取 (end - start + 1) 个元素
+Set<String> top5 = stringRedisTemplate.opsForZSet().range(key, 0, 4);
+```
+
+2. 数据库中查询所给ID的顺序和查出来的顺序不一致
+
+完整代码：
+
+```java
+@Override
+public Result queryBlogLikedUser(Long id) {
+    String key = RedisConstants.BLOG_LIKED_KEY + id;
+
+    // 查询博客最早点赞的前五名 zrange key 0 4
+    Set<String> top5 = stringRedisTemplate.opsForZSet().range(key, 0, 4);
+
+    if (top5 == null || top5.isEmpty()) {
+        return Result.ok(Collections.emptyList());
+    }
+
+    // 解析 id
+    List<Long> ids = top5.stream().map(Long::valueOf).collect(Collectors.toList());
+
+    // 根据用户id查询用户 where id in (5, 1) order by field(id, 5, 1)
+    String idStr = StrUtil.join(",", ids);s
+    List<UserDTO> userDTOS = userService.query()
+        .in("id", ids).last("ORDER BY FIELD(id," + idStr + ")").list()
+        .stream()
+        .map(user -> BeanUtil.copyProperties(user, UserDTO.class))
+        .collect(Collectors.toList());
+
+    return Result.ok(userDTOS);
+}
+```
+
+
+
+
+
 ## 开发中遇到的问题
 
 **逻辑过期方案查询商铺时为空**

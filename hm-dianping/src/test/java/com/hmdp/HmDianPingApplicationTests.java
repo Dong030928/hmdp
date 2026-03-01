@@ -1,9 +1,11 @@
 package com.hmdp;
 
 import com.hmdp.service.impl.ShopServiceImpl;
+import com.hmdp.utils.RedisConstants;
 import com.hmdp.utils.RedisIdWorker;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.data.redis.core.StringRedisTemplate;
 
 import javax.annotation.Resource;
 import java.util.concurrent.CountDownLatch;
@@ -19,6 +21,9 @@ class HmDianPingApplicationTests {
 
     @Resource
     private RedisIdWorker redisIdWorker;
+
+    @Resource
+    private StringRedisTemplate stringRedisTemplate;
 
     private ExecutorService es = Executors.newFixedThreadPool(500);
 
@@ -48,6 +53,12 @@ class HmDianPingApplicationTests {
 
         long end = System.currentTimeMillis();
         System.out.println("spend time: " + (end - begin));
+    }
+
+    @Test
+    public void testRedisZAdd() {
+        String key = RedisConstants.BLOG_LIKED_KEY + "23";
+        stringRedisTemplate.opsForZSet().add(key, "1011", System.currentTimeMillis());
     }
 
 }
