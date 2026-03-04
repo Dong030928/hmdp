@@ -69,6 +69,13 @@ public class BlogController {
         return Result.ok(records);
     }
 
+    @GetMapping("/of/user")
+    public Result queryBlogByUserId(
+            @RequestParam("id") Long id,
+            @RequestParam(value = "current", defaultValue = "1") Integer current) {
+        return blogService.queryBlogByUserId(id, current);
+    }
+
     /**
      * 查询热点博客列表
      * @param current

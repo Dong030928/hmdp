@@ -76,4 +76,14 @@ public class UserController {
         // 返回
         return Result.ok(info);
     }
+
+    /**
+     * 根据 id 查询某个用户的主页
+     * @param id
+     * @return
+     */
+    @GetMapping("/{id}")
+    public Result queryUserById(@PathVariable Long id) {
+        return userService.queryUserById(id);
+    }
 }
