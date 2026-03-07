@@ -975,6 +975,10 @@ public class ConsumerService implements RocketMQListener<String> {
 
 
 
+> 要先通过Docker Desktop进行配置，然后启动两个容器rmqbroker和rmqnamesvr
+
+
+
 ## 6. 达人探店
 
 ### 点赞功能（对黑马的优化）
@@ -1100,6 +1104,40 @@ public Result queryBlogLikedUser(Long id) {
 
 
 
+## 7.  好友关注
+
+通过Redis中的Set集合求交集功能，实现好友共同关注功能
+
+```java
+@Override
+    public Result followCommons(Long id) {
+        Long myUserId = UserHolder.getUser().getId();
+        String myKey = "follow:" + myUserId;
+        String otherKey = "follow:" + id;
+
+        Set<String> intersect = stringRedisTemplate.opsForSet().intersect(myKey, otherKey);
+
+        // 如果没共同关注，则返回空集合即可
+        if (intersect == null || intersect.isEmpty()) {
+            return Result.ok(Collections.emptyList());
+        }
+
+        // 取出共同关注的用户id
+        List<Long> ids = intersect.stream().map(Long::valueOf).collect(Collectors.toList());
+
+        List<UserDTO> users = userService.listByIds(ids)
+                .stream()
+                .map(user -> BeanUtil.copyProperties(user, UserDTO.class))
+                .collect(Collectors.toList());
+
+        return Result.ok(users);
+    }
+```
+
+
+
+**数据会有变化的情况下，尽量不使用list做分页，而应该用sortedSet。**
+
 
 
 ## 开发中遇到的问题
@@ -1121,3 +1159,21 @@ public Result queryBlogLikedUser(Long id) {
 **通过Lua脚本实现秒杀功能时，前端访问优惠券显示服务异常**
 
 原因：由于访问的是先前的优惠券，信息未加入到redis，故在执行lua脚本时，redis中比对的值为空，引发服务器报错。
+
+
+
+**在通过Spring注入时，为了符合面向接口编成的特性，建议注入接口类型**
+
+比如:
+
+```java
+	@Resource
+    private IFollowService followService;	// √
+
+	@Resource
+    private FollowServiceImpl followService;	// x
+```
+
+原因：
+
+​	1. 可以降低系统耦合度：比如通过FollowServiceImpl 注入，代码就和 **FollowServiceImpl 强绑定**，以后有多个实现类时，所有依赖代码都要修改。但如果是依赖接口方式注入，则只需要换实现类 Bean 即可。

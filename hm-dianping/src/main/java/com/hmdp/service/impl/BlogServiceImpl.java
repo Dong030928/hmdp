@@ -8,10 +8,12 @@ import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.hmdp.dto.Result;
 import com.hmdp.dto.UserDTO;
 import com.hmdp.entity.Blog;
+import com.hmdp.entity.Follow;
 import com.hmdp.entity.User;
 import com.hmdp.mapper.BlogMapper;
 import com.hmdp.service.IBlogService;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
+import com.hmdp.service.IFollowService;
 import com.hmdp.utils.RedisConstants;
 import com.hmdp.utils.SystemConstants;
 import com.hmdp.utils.UserHolder;
@@ -38,6 +40,9 @@ public class BlogServiceImpl extends ServiceImpl<BlogMapper, Blog> implements IB
 
     @Resource
     private StringRedisTemplate stringRedisTemplate;
+
+    @Resource
+    private IFollowService followService;
 
     @Override
     public Result queryHotBlog(Integer current) {
@@ -86,7 +91,17 @@ public class BlogServiceImpl extends ServiceImpl<BlogMapper, Blog> implements IB
         blog.setUserId(user.getId());
 
         // 保存探店博文
-        save(blog);
+        boolean isSave = save(blog);
+        if (!isSave) {
+            return Result.fail("保存博客失败！");
+        }
+
+        // 将新发布的博客 id 推送给所有粉丝的收件箱
+        List<Follow> fans = followService.query().eq("follow_user_id", user.getId()).list();
+        for (Follow fan: fans) {
+            String feedKey = "feed:" + fan.getUserId();
+            stringRedisTemplate.opsForZSet().add(feedKey, String.valueOf(blog.getId()), System.currentTimeMillis());
+        }
 
         // 返回id
         return Result.ok(blog.getId());
