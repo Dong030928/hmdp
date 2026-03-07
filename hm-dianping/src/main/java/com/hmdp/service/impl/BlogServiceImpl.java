@@ -3,9 +3,9 @@ package com.hmdp.service.impl;
 import cn.hutool.core.bean.BeanUtil;
 import cn.hutool.core.util.BooleanUtil;
 import cn.hutool.core.util.StrUtil;
-import com.baomidou.mybatisplus.extension.conditions.query.QueryChainWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.hmdp.dto.Result;
+import com.hmdp.dto.ScrollResult;
 import com.hmdp.dto.UserDTO;
 import com.hmdp.entity.Blog;
 import com.hmdp.entity.Follow;
@@ -17,11 +17,12 @@ import com.hmdp.service.IFollowService;
 import com.hmdp.utils.RedisConstants;
 import com.hmdp.utils.SystemConstants;
 import com.hmdp.utils.UserHolder;
-import org.springframework.beans.BeanUtils;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.core.ZSetOperations;
 import org.springframework.stereotype.Service;
 
 import javax.annotation.Resource;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Set;
@@ -99,7 +100,7 @@ public class BlogServiceImpl extends ServiceImpl<BlogMapper, Blog> implements IB
         // 将新发布的博客 id 推送给所有粉丝的收件箱
         List<Follow> fans = followService.query().eq("follow_user_id", user.getId()).list();
         for (Follow fan: fans) {
-            String feedKey = "feed:" + fan.getUserId();
+            String feedKey = RedisConstants.FEED_KEY + fan.getUserId();
             stringRedisTemplate.opsForZSet().add(feedKey, String.valueOf(blog.getId()), System.currentTimeMillis());
         }
 
@@ -160,6 +161,59 @@ public class BlogServiceImpl extends ServiceImpl<BlogMapper, Blog> implements IB
         List<Blog> blogs = blogPage.getRecords();
 
         return Result.ok(blogs);
+    }
+
+    @Override
+    public Result queryBlogOfFollow(Long max, Integer offset) {
+        // 获取当前用户
+        Long userId = UserHolder.getUser().getId();
+
+        // 获取当前用户的收件箱
+        String key = RedisConstants.FEED_KEY + userId.toString();
+        // Redis 命令: ZREVRANGEBYSCORE key Max Min LIMIT offset count
+        Set<ZSetOperations.TypedTuple<String>> typedTuples
+                = stringRedisTemplate.opsForZSet()
+                    .reverseRangeByScoreWithScores(key, 0, max, offset, 2);     // 五个参数：key, min, max, offset, count
+
+        if (typedTuples == null || typedTuples.isEmpty()) {     // 若是空或者没有数据，说明没有新推送，则直接返回即可
+            return Result.ok();
+        }
+
+        // 遍历收件箱的数据，取出博客的 id 和 最后相同时间戳的个数
+        ArrayList<Long> blogIds = new ArrayList<>(typedTuples.size());
+        long minTime = 0;
+        int lastTimeCounts = 1;
+        for (ZSetOperations.TypedTuple<String> typedTuple : typedTuples) {
+            String blogIdStr = typedTuple.getValue();
+            blogIds.add(Long.valueOf(blogIdStr));
+
+            long time = typedTuple.getScore().longValue();
+            if (time == minTime) {
+                lastTimeCounts ++;
+            } else {
+                minTime = time;
+                lastTimeCounts = 1;
+            }
+        }
+
+        String blogIdsStr = StrUtil.join(",", blogIds);
+        List<Blog> blogs = query()
+                .in("id", blogIds)
+                .last("ORDER BY FIELD(id," + blogIdsStr + ")")
+                .list();
+
+        // 注意还要返回每个博客关联的博主信息和点赞信息
+        for (Blog blog : blogs) {
+            queryBlogUser(blog);
+            isBlogLiked(blog);
+        }
+
+        ScrollResult scrollResult = new ScrollResult();
+        scrollResult.setList(blogs);
+        scrollResult.setOffset(lastTimeCounts);
+        scrollResult.setMinTime(minTime);
+
+        return Result.ok(scrollResult);
     }
 
     // ============================== 私有方法 ==================================
