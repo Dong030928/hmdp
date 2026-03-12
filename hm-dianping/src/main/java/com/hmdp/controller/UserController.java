@@ -86,4 +86,13 @@ public class UserController {
     public Result queryUserById(@PathVariable Long id) {
         return userService.queryUserById(id);
     }
+
+    /**
+     * 用户签到
+     * @return
+     */
+    @GetMapping("/sign")
+    public Result sign() {
+        return userService.sign();
+    }
 }

@@ -1071,7 +1071,7 @@ Double score = stringRedisTemplate.opsForZSet().score(key, userId.toString());
 Set<String> top5 = stringRedisTemplate.opsForZSet().range(key, 0, 4);
 ```
 
-2. 数据库中查询所给ID的顺序和查出来的顺序不一致
+2. **数据库中查询所给ID的顺序和查出来的顺序不一致**
 
 完整代码：
 
@@ -1093,7 +1093,9 @@ public Result queryBlogLikedUser(Long id) {
     // 根据用户id查询用户 where id in (5, 1) order by field(id, 5, 1)
     String idStr = StrUtil.join(",", ids);s
     List<UserDTO> userDTOS = userService.query()
-        .in("id", ids).last("ORDER BY FIELD(id," + idStr + ")").list()
+        .in("id", ids)
+        .last("ORDER BY FIELD(id," + idStr + ")")
+        .list()
         .stream()
         .map(user -> BeanUtil.copyProperties(user, UserDTO.class))
         .collect(Collectors.toList());
@@ -1137,6 +1139,14 @@ public Result queryBlogLikedUser(Long id) {
 
 
 **数据会有变化的情况下，尽量不使用list做分页，而应该用sortedSet。**
+
+
+
+保持查询返回的数据库数据与Redis拿到的数据顺序一致，见点赞排行模块的第2条
+
+
+
+
 
 
 
