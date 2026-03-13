@@ -37,9 +37,6 @@ import static com.hmdp.utils.RedisConstants.*;
  * <p>
  * 服务实现类
  * </p>
- *
- * @author 虎哥
- * @since 2021-12-22
  */
 @Slf4j
 @Service
@@ -83,6 +80,12 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements IU
         // 检查验证码是否有效
 //        String cachedCode = session.getAttribute("code").toString();
         String cachedCode = stringRedisTemplate.opsForValue().get(LOGIN_CODE_KEY + phone);
+
+        if (cachedCode == null || cachedCode.isEmpty()) {
+            return Result.fail("验证码已失效！");
+        }
+
+
         if (RegexUtils.isCodeInvalid(code) || !cachedCode.equals(code)) {
             return Result.fail("验证码格式错误或验证码无效！");
         }
